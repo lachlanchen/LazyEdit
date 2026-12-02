@@ -996,6 +996,8 @@ def burn_video_with_slots(
     lift_ratio: float | None = None,
     ruby_spacing: float = 0.1,
     progress_callback: Optional[Callable[[int], None]] = None,
+    *,
+    linked_font_scale: float | None = None,
 ) -> None:
     (
         BurnLayout,
@@ -1009,16 +1011,6 @@ def burn_video_with_slots(
     ) = _load_burner_module()
 
     width, height = _get_video_resolution(video_path)
-    base_bottom_height_px = int(height * float(height_ratio))
-    base_slot_height_px = max(1, (base_bottom_height_px - gutter * (rows - 1)) // max(rows, 1))
-    base_slot_width_px = max(1, (width - gutter * (cols - 1) - margin * 2) // max(cols, 1))
-
-    def _language_visual_scale(lang: str) -> float:
-        """Compensate for fonts where CJK glyphs appear visually smaller than Latin."""
-        normalized = (lang or "").strip().lower()
-        if normalized in {"ja", "zh", "zh-hant", "zh-hans", "yue", "ko"}:
-            return 1.15
-        return 1.0
     # Respect the user-specified subtitle band height and vertical shift.
     effective_height_ratio = float(height_ratio)
     bottom_height = int(height * effective_height_ratio)
@@ -1074,7 +1066,8 @@ def burn_video_with_slots(
     prepared_slots: list[dict[str, Any]] = []
     ruby_spacing = min(max(float(ruby_spacing), 0.0), 0.2)
     for slot in slots:
-        scale = max(0.6, min(2.5, float(slot.font_scale or 1.0)))
+        scale = float(linked_font_scale if linked_font_scale is not None else slot.font_scale or 1.0)
+        scale = max(0.6, min(2.5, scale))
         slot_width, slot_height, extra_top, extra_bottom = slot_geometry.get(
             slot.slot_id, (width, max(1, int(height * height_ratio)), 0, 0)
         )
@@ -1092,24 +1085,6 @@ def burn_video_with_slots(
             or slot.language in {"ko", "vi"}
         )
 
-        # Derive font sizes from the pixel geometry of each slot so that
-        # subtitle readability stays consistent across high-resolution inputs.
-        # The coefficients were tuned so that 720p/1080p outputs remain close to
-        # the historical defaults, while 4K+ inputs scale up appropriately.
-        # Main font sizing should not change when ruby is toggled on/off.
-        base_main_ref_h = slot_height
-        base_main_ref_w = slot_width
-        base_main = int(round(min(base_main_ref_h * 0.38, base_main_ref_w * 0.07)))
-        base_main = int(round(base_main * _language_visual_scale(slot.language)))
-        base_main = max(14, min(base_main, 220))
-        base_ruby = int(round(base_main * 0.6))
-        base_ruby = max(10, min(base_ruby, base_main - 2))
-
-        # Choose a stable "base" font size that fits within the slot height at
-        # scale=1 (no aspect-ratio hardcoding), then apply `font_scale` as a
-        # simple multiplier. We intentionally do not shrink to fit at higher
-        # scales: overflow/overlap is acceptable, and long lines are split into
-        # timestamped chunks instead of shrinking.
         safe_height = max(1, int(slot_height + max(0, extra_top) + max(0, extra_bottom)))
 
         is_cjk = (slot.language or "").lower() in {"ja", "zh", "zh-hant", "zh-hans", "yue", "ko"}
@@ -1140,8 +1115,6 @@ def burn_video_with_slots(
             img = renderer.render_tokens([token], padding=pad)
             return int(img.size[1])
 
-        # Start from the heuristic size, then clamp to what fits at scale=1.
-        base_main_fit = max(12, int(round(base_main)))
         lo, hi = 10, 260
         while lo < hi:
             mid = (lo + hi + 1) // 2
@@ -1155,7 +1128,13 @@ def burn_video_with_slots(
                 hi = mid - 1
         base_main_fit = max(12, min(lo, 260))
 
-        max_main_font_size = max(12, int(round(base_main_fit * scale)))
+        if linked_font_scale is not None:
+            # Use a geometry-based target rather than filling the row vertically.
+            # Fit one readable size across scripts; long cues still use the splitter.
+            target = min(slot_height * 0.33, slot_width * 0.06)
+            max_main_font_size = min(base_main_fit, max(12, int(round(target * scale))))
+        else:
+            max_main_font_size = max(12, int(round(base_main_fit * scale)))
         has_ruby = expects_ruby
         if has_ruby:
             # Ruby/pinyin rows must not intrude into adjacent subtitle rows. We

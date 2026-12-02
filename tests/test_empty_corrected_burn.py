@@ -27,6 +27,7 @@ class EmptyCorrectedBurnTests(testing.AsyncHTTPTestCase):
         self.db.get_latest_transcription.return_value = None
         self.db.get_latest_subtitle_translation.return_value = None
         self.executor = Mock()
+        self.encoder = Mock()
         namespace = {
             "os": os, "json": json, "tornado": tornado,
             "ldb": self.db, "BURN_EXECUTOR": self.executor,
@@ -37,6 +38,8 @@ class EmptyCorrectedBurnTests(testing.AsyncHTTPTestCase):
             "_sanitize_logo_settings": lambda value: value,
             "sanitize_portrait_blurfill": lambda value: value or {},
             "is_portrait_blurfill_enabled": lambda value: bool(value.get("enabled")),
+            "resolve_portrait_blurfill_for_source": lambda path, value: (value, None),
+            "apply_portrait_blurfill": lambda source, output, config: source,
             "_ensure_local_video_path": lambda video_id, path: (path, None),
             "_publication_session_dir": lambda *args, **kwargs: str(self.root),
             "_get_latest_subtitle_burn_with_recovery": lambda *args: None,
@@ -45,6 +48,12 @@ class EmptyCorrectedBurnTests(testing.AsyncHTTPTestCase):
             "_get_latest_global_transcription": lambda *args: None,
             "_normalize_translation_language": lambda value: value,
             "_track_active_burn_future": Mock(),
+            "load_grammar_palette": Mock(),
+            "_prepare_speaker_json": lambda path, *args: path,
+            "BurnSlotConfig": Mock(),
+            "burn_video_with_slots": self.encoder,
+            "mux_audio": Mock(),
+            "_finalize_subtitle_burn_reliably": Mock(),
         }
         source = Path(os.environ.get("LAZYEDIT_BURN_CONTRACT_SOURCE", Path(__file__).resolve().parents[1] / "app.py"))
         names = {"_parse_bool", "_parse_int_value", "_load_subtitle_payload",
@@ -54,13 +63,14 @@ class EmptyCorrectedBurnTests(testing.AsyncHTTPTestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
         return tornado.web.Application([(r"/burn/(\d+)", namespace["VideoSubtitleBurnHandler"])])
 
-    def burn(self, texts, logo=True):
+    def burn(self, texts, logo=True, **overrides):
         cues = [{"start": "00:00:00,000", "end": "00:00:03,920", "lang": "zh", "text": text}
                 for text in texts]
         self.transcript.write_text(json.dumps(cues))
         request = {"burnSubtitles": True, "usePolishedSubtitles": True,
                    "layout": {"slots": [{"slot": 1, "language": "en"}]},
                    "logo": {"enabled": logo, "logoPath": "existing-logo.png"}}
+        request.update(overrides)
         response = self.fetch("/burn/1", method="POST", body=json.dumps(request))
         assert json.loads(self.transcript.read_text()) == cues  # Audit timing/text remains intact.
         return response.code, json.loads(response.body)
@@ -89,3 +99,30 @@ class EmptyCorrectedBurnTests(testing.AsyncHTTPTestCase):
         self.assertEqual(status, 400)
         self.assertEqual(body["error"], "translation missing for en")
         self.executor.submit.assert_not_called()
+
+    def test_story_and_portrait_preset_link_row_scales(self):
+        for category, portrait, expected in (
+            ("lalachan", {}, 0.9),
+            ("", {"enabled": True, "mode": "lalachan"}, 0.9),
+            ("musia", {"enabled": True, "mode": "lalachan"}, None),
+            ("", {"enabled": False, "mode": "lalachan"}, None),
+        ):
+            with self.subTest(category=category, portrait=portrait):
+                self.db.get_latest_subtitle_translation.return_value = (
+                    1, 1, "completed", str(self.transcript), None, None, None, None,
+                )
+                status, _body = self.burn(
+                    ["Hello"],
+                    logo=False,
+                    publishCategory=category,
+                    layout={
+                        "slots": [{"slot": 1, "language": "en", "fontScale": 0.7}],
+                        "fontScale": 0.9,
+                        "portraitBlurFill": portrait,
+                    },
+                )
+                self.assertEqual(status, 200)
+                self.executor.submit.call_args.args[0]()
+                self.assertEqual(self.encoder.call_args.kwargs["linked_font_scale"], expected)
+                config = self.db.add_subtitle_burn.call_args.args[3]
+                self.assertEqual(config.get("linkedFontScale"), expected)

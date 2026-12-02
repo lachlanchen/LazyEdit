@@ -6537,6 +6537,8 @@ def _process_publish_job(job_row: tuple) -> None:
         }
         if job_config.get("burnLayout"):
             process_payload["burnLayout"] = job_config["burnLayout"]
+        if job_config.get("publishCategory"):
+            process_payload["publishCategory"] = job_config["publishCategory"]
         if logo_settings.get("enabled") and logo_settings.get("logoPath"):
             process_payload["logo"] = logo_settings
         process_code, process_payload_out, _process_text = _local_api_json_request(
@@ -11600,6 +11602,12 @@ class VideoSubtitleBurnHandler(CorsMixin, tornado.web.RequestHandler):
         logo_requested = _logo_overlay_enabled(logo_config)
         portrait_config = sanitize_portrait_blurfill(layout_config.get("portraitBlurFill"))
         portrait_requested = is_portrait_blurfill_enabled(portrait_config)
+        publish_category = str(data.get("publishCategory") or data.get("publish_category") or "").strip().lower()
+        linked_font_scale = None
+        if publish_category == "lalachan" or (
+            not publish_category and portrait_requested and portrait_config.get("mode") == "lalachan"
+        ):
+            linked_font_scale = layout_config.get("fontScale", 1.0)
         slots_config = layout_config.get("slots") or []
         romaji_enabled = bool(layout_config.get("romajiEnabled", True))
         pinyin_enabled = bool(layout_config.get("pinyinEnabled", True))
@@ -11903,6 +11911,8 @@ class VideoSubtitleBurnHandler(CorsMixin, tornado.web.RequestHandler):
         ruby_spacing = layout_config.get("rubySpacing", DEFAULT_BURN_LAYOUT.get("rubySpacing", 0.1))
 
         burn_config = dict(layout_config)
+        if linked_font_scale is not None:
+            burn_config["linkedFontScale"] = linked_font_scale
         burn_config["usePolishedSubtitles"] = use_polished
         burn_config["publicationSessionId"] = publication_session_id
         if logo_config:
@@ -11963,6 +11973,7 @@ class VideoSubtitleBurnHandler(CorsMixin, tornado.web.RequestHandler):
                     lift_ratio=lift_ratio,
                     ruby_spacing=ruby_spacing,
                     progress_callback=_update_progress,
+                    linked_font_scale=linked_font_scale,
                 )
                 mux_audio(temp_output, source_video_path, output_path)
                 final_output = output_path
@@ -12308,6 +12319,7 @@ class VideoProcessHandler(CorsMixin, tornado.web.RequestHandler):
                     "usePolishedSubtitles": use_polished_subtitles,
                     "burnSubtitles": burn_subtitles_requested,
                     "publicationSessionId": publication_session_id,
+                    "publishCategory": process_options.get("publishCategory"),
                 }
                 if logo_config and logo_config.get("enabled") and logo_config.get("logoPath"):
                     burn_payload["logo"] = logo_config
